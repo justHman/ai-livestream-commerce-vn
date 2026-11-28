@@ -748,6 +748,20 @@ class DirectorCoordinator:
             lambda done: self._prepare_tasks.get(session_id, set()).discard(done)
         )
 
+    def _retry_opening(self, session_id: str, decision: Decision) -> None:
+        """Queue the sole approved opening again after a TTS failure.
+
+        No selling turn is projected before the opening plays, so without this the failure
+        counter never reaches its limit and the stream stays live but silent."""
+        if self._autonomous_openings.get(session_id) != decision.turn_id:
+            return
+        ds = self._runtime.get_session(session_id)
+        del self._autonomous_openings[session_id]
+        try:
+            self.activate_approved(session_id, decision.turn_id, ds.approved_envelope)
+        except SpeechRejected:
+            self._autonomous_openings[session_id] = decision.turn_id  # session is going away
+
     def opening_media(self, session_id: str) -> dict | None:
         return self._opening_media.get(session_id)
 
@@ -2194,6 +2208,8 @@ class DirectorCoordinator:
                     or self._tts_failures[session_id] >= self.TTS_MAX_CONSECUTIVE_FAILURES
                 ):
                     self.runtime_failures.fail(session_id, exc, decision.revision_token)
+                else:
+                    self._retry_opening(session_id, decision)
                 logger.error(
                     "speech pipeline failed session=%s turn=%s class=%s detail=%s",
                     session_id,
